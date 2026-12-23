@@ -1,5 +1,12 @@
 # Diabetic Retinopathy Detection
 
+> [!CAUTION]
+> ## ⚠️ Not a medical device
+> **This is a student research project. Do not use it to diagnose, screen, or make any health
+> decision.** It has not been clinically validated, approved, or reviewed by any regulatory body,
+> and its accuracy on new images has not been measured ([details](#results)). Screening for diabetic retinopathy must be done by a qualified
+> ophthalmologist.
+
 A web application that grades the severity of **diabetic retinopathy** from a retinal fundus
 photograph, using a fine-tuned Swin Transformer V2 vision model.
 
@@ -9,11 +16,28 @@ score and an explanation of what that stage means.
 **CS 473 Graduation Project — Computer and Information Technology, Jubail Industrial College.
 December 2025.**
 
-> [!WARNING]
-> **This is a student research project, not a medical device.** It has not been clinically
-> validated, approved, or reviewed by any regulatory body, and its accuracy figures come from a
-> held-out split of a public dataset — not from clinical trials. Nothing it outputs is a
-> diagnosis. Screening for diabetic retinopathy must be done by a qualified ophthalmologist.
+## Demo status
+
+**There is no live demo at the moment — [run it locally](#running-it-locally).**
+Last checked 23 December 2026:
+
+| Deployment | Status |
+|---|---|
+| Railway backend (`graduation-backend-production-ba9e.up.railway.app`) | ❌ Offline — `404 Application not found` |
+| Hugging Face Space (Gradio / ZeroGPU) | ❌ No public Space found — code is ready in [`space/`](space/), see [Deployment](#hugging-face-space-space) |
+| Model checkpoint (Google Drive) | ✅ Downloads (196 MB) |
+| Local run | ✅ Works |
+
+## Screenshots
+
+| Light | Dark |
+|:---:|:---:|
+| ![Web client in light theme showing the disclaimer, an uploaded synthetic image and a prediction](docs/screenshots/web-client-light.webp) | ![The same screen in dark theme](docs/screenshots/web-client-dark.webp) |
+
+<sub>**No patient data.** The eye image is a synthetic drawing generated in code, so the prediction
+shown has no clinical meaning. Note that the model still reports 99.9% confidence on a drawing: it
+does not check that its input is a real fundus photograph, and high confidence is not evidence of a
+correct result.</sub>
 
 ---
 
@@ -32,6 +56,8 @@ A four-person project, contributions split evenly (25% each).
 
 ## Contents
 
+- [Demo status](#demo-status)
+- [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Dataset and training](#dataset-and-training)
 - [Results](#results)
@@ -42,6 +68,7 @@ A four-person project, contributions split evenly (25% each).
 - [API](#api)
 - [Deployment](#deployment)
 - [Tech stack](#tech-stack)
+- [License](#license)
 
 ---
 
@@ -51,7 +78,7 @@ A four-person project, contributions split evenly (25% each).
 flowchart LR
     A[Retinal image<br/>JPG / PNG] --> B[Crop dark border]
     B --> C[Resize to 256×256]
-    C --> D[CLAHE on L channel<br/>in LAB space]
+    C --> D[CLAHE on each<br/>RGB channel]
     D --> E[ImageNet<br/>normalisation]
     E --> F[Swin Transformer V2<br/>swinv2_small_window16_256]
     F --> G[Softmax over<br/>5 classes]
@@ -67,13 +94,21 @@ sees the image:
 1. **Border crop** — pixels are thresholded against a grey tolerance and the image is cropped to
    the bounding box of what survives, removing the black surround so the retina fills the frame.
 2. **Resize to 256×256** — matches the resolution the model was trained at.
-3. **CLAHE** — the image is converted to LAB colour space and Contrast Limited Adaptive
-   Histogram Equalisation (`clipLimit=3.0`, `tileGridSize=8×8`) is applied to the **L**
-   (lightness) channel only, then converted back to RGB. Equalising lightness without touching
-   the **a**/**b** colour channels lifts local contrast — making microaneurysms and haemorrhages
-   more visible — without shifting the colour balance the model relies on.
+3. **CLAHE** — Contrast Limited Adaptive Histogram Equalisation (`clipLimit=2.0`,
+   `tileGridSize=8×8`) is applied to each RGB channel, lifting local contrast so that
+   microaneurysms and haemorrhages stand out.
 
 The tensor is then normalised with the standard ImageNet mean and standard deviation.
+
+Training and inference run the same code,
+[`backend/preprocessing.py`](backend/preprocessing.py). `space/` holds an identical copy, and a test
+fails if the two diverge.
+
+> [!NOTE]
+> Before December 2026 the app applied CLAHE differently from training (`clipLimit=3.0`, LAB
+> lightness channel only). It now matches the pipeline the shipped checkpoint was trained with,
+> pixel for pixel. The effect of the old mismatch on accuracy was never measured, because that needs
+> labelled images the model has not seen.
 
 ### Model
 
@@ -91,56 +126,67 @@ probability becomes the reported confidence.
 
 ## Dataset and training
 
-Trained on the public
+The model is trained by transfer learning from ImageNet-pretrained SwinV2 weights on the public
 [APTOS 2019 Blindness Detection](https://www.kaggle.com/c/aptos2019-blindness-detection)
-dataset — 3,662 labelled fundus photographs — via transfer learning from pretrained SwinV2
-weights. The full training run lives in
-[`notebook/diabetic_retinopathy_using_swin.ipynb`](notebook/diabetic_retinopathy_using_swin.ipynb),
-including the exploratory analysis, preprocessing, training loop and evaluation plots.
+dataset, which has 3,662 labelled fundus photographs.
 
 | Setting | |
 |---|---|
-| Backbone | `swinv2_small_window16_256`, ImageNet-pretrained, head resized to 5 classes |
-| Optimiser | AdamW |
+| Backbone | `swinv2_small_window16_256`, head resized to 5 classes |
+| Optimiser | AdamW, learning rate 1e-4 |
 | Loss | `CrossEntropyLoss` with balanced class weights |
-| Epochs | 25 |
-| Batch size | 32 |
+| Epochs / batch size | 25 / 32 |
 | Input | 256×256, border-cropped + CLAHE |
-| Hardware | Google Colab GPU |
 
 **Class imbalance** was the dominant problem: APTOS 2019 is heavily skewed toward Stage 0
 (No DR), which pushes a naively trained model toward always predicting the majority class.
-Per-class weights computed with scikit-learn's `compute_class_weight('balanced', …)` were passed
+Per-class weights computed from the training split with scikit-learn's `compute_class_weight('balanced', …)` were passed
 into the loss, so under-represented severity stages carry proportionally more weight.
 
 ---
 
 ## Results
 
-The shipped checkpoint is **epoch 19**:
+> [!WARNING]
+> **There is no valid accuracy figure for this model yet.** The previous evaluation had **data
+> leakage**: the model was trained on the full dataset, including the images it was then "validated"
+> on. The accuracy published earlier is withdrawn, and **performance on new images has not been
+> measured**. What happened, with the evidence: [`docs/original-run/`](docs/original-run/README.md).
 
-| Metric | Value |
-|---|---|
-| Training accuracy | 98.27% |
-| **Validation accuracy** | **98.44%** |
-| Validation loss | 0.0569 |
+The checkpoint the app downloads still comes from that run. It works as a demonstration of the
+pipeline, not as evidence of accuracy. A new figure will be published here only after the retraining
+below, together with its source file.
 
-Validation accuracy across the full 25-epoch run, for context:
+### Retraining without leakage
 
-| Epoch | 5 | 10 | 15 | **19** | 20 | 23 | 25 |
-|---|---|---|---|---|---|---|---|
-| Val. accuracy | 91.62% | 95.45% | 98.72% | **98.44%** | 98.72% | 98.86% | 97.44% |
+[`notebook/diabetic_retinopathy_using_swin.ipynb`](notebook/diabetic_retinopathy_using_swin.ipynb)
+and [`training/dr_training.py`](training/dr_training.py) are ready to run:
 
-The run peaked at **98.86%** (epoch 23). Validation accuracy is noisy between epochs — it swings
-by several points either way well into training — so the single-epoch figure should be read as
-approximate rather than exact.
+| Split | Share | Used for |
+|---|---|---|
+| train | 70% | learning weights and class weights |
+| selection | 10% | choosing the best epoch |
+| validation | 20% | one final evaluation, after training |
 
-> [!NOTE]
-> Treat these as evidence the approach works, not as clinical performance. Accuracy on a
-> curated, well-lit public dataset does not transfer directly to real screening conditions, and
-> plain accuracy is a weak metric on an imbalanced 5-class problem — per-class recall or
-> quadratic-weighted kappa (the metric the APTOS competition itself used) would say considerably
-> more about whether the model catches the severe cases that actually matter.
+- Stratified by grade with seed 42; the exact split is saved to `splits.csv`.
+- Near-identical photographs stay in one split, and the code stops if any image crosses splits.
+- Reports accuracy and quadratic-weighted kappa with 95% intervals, per-class precision and recall,
+  and a confusion matrix, all written to `metrics.json`.
+
+**You need** a CUDA GPU (the original run used a Colab GPU), about 25 GB of free disk, and a Kaggle
+account that has accepted the competition rules.
+
+1. Open the notebook in Colab and select a GPU runtime.
+2. Provide your Kaggle token (`~/.kaggle/kaggle.json`, or `KAGGLE_USERNAME` and `KAGGLE_KEY`).
+3. Run all cells once.
+4. Copy `metrics.json`, `history.csv`, `splits.csv` and `confusion_matrix.png` from
+   `runs/swinv2_seed42/` to `docs/results/`, and clear the notebook outputs before committing.
+
+The pipeline has been run end to end on synthetic images only, which checks the code and says nothing
+about accuracy. Even a clean result will have limits: APTOS has no patient IDs, so two photos of one
+patient may fall in different splits, and a curated public dataset is not a clinic.
+
+**No APTOS images are published here.** The notebook shows only drawings marked SYNTHETIC.
 
 ---
 
@@ -188,16 +234,20 @@ broader than what was implemented, so to be clear about where the line falls:
 ```
 .
 ├── backend/
-│   ├── app.py             # Flask API — preprocessing, model loading, /predict
+│   ├── app.py             # Flask API: model loading, /predict, /config.js
+│   ├── preprocessing.py   # Shared by the app and training
+│   ├── model_download.py  # Checkpoint download with SHA-256 verification
 │   ├── requirements.txt   # CPU-only torch build, pinned
 │   └── runtime.txt        # Python 3.10
 ├── frontend/
 │   ├── index.html         # Single-page client
-│   └── static/
-│       ├── app.js         # Upload, drag-and-drop, API call, result rendering
-│       └── styles.css     # Light/dark theme
-└── notebook/
-    └── diabetic_retinopathy_using_swin.ipynb   # Training, evaluation, plots
+│   ├── config.js          # Backend address for hosting without Flask
+│   └── static/            # app.js, styles.css
+├── space/                 # Gradio port for Hugging Face ZeroGPU
+├── training/              # Leak-free split, training, evaluation; synthetic images
+├── notebook/              # Runs the training pipeline
+├── tests/                 # python -m pytest tests
+└── docs/                  # Screenshots; record of the original run
 ```
 
 The client is a dependency-free single page: drag-and-drop or file-picker upload, a 15 MB size
@@ -205,50 +255,51 @@ cap, an image preview, a severity slider that highlights the predicted class, pe
 explanations, a session history of previous predictions, and a light/dark theme toggle.
 
 The trained checkpoint (`swinv2_small_window16_256_epoch_19.pt`, ~196 MB) is **not committed** —
-it exceeds GitHub's 100 MB per-file limit. It is fetched at runtime instead; see below.
+it exceeds GitHub's 100 MB per-file limit. The app downloads it on first start.
 
 ---
 
 ## Running it locally
 
-**Requires:** Python 3.10
+**Requires:** Python 3.10. Tested from a clean install on Linux (CPU only) on 23 December 2026.
 
 ```bash
 git clone https://github.com/iignlu/Graduation-Project.git
 cd Graduation-Project/backend
-python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
+python3.10 -m venv .venv && source .venv/bin/activate    # Windows: py -3.10 -m venv .venv, then .venv\Scripts\activate
 pip install -r requirements.txt
+gunicorn app:app                                         # Windows: flask --app app run --port 8000
 ```
 
-### Get the model checkpoint
+Then open <http://localhost:8000>. The first start downloads the checkpoint (196 MB) and verifies its
+SHA-256 before loading it; later starts reuse it. Flask serves the client too, so everything runs from
+one process.
 
-`app.py` fetches `swinv2_small_window16_256_epoch_19.pt` from Google Drive on first start.
-
-> [!NOTE]
-> Google Drive serves an HTML confirmation page instead of the file for anything over ~100 MB,
-> so a plain `requests.get` can silently save that page as the `.pt` and make `torch.load` fail.
-> If that happens, download the checkpoint manually into `backend/`, or fetch it with a tool
-> that handles the confirmation token:
-> ```bash
-> pip install gdown
-> gdown 1h-DvV6gZIrxFMMnMM_UNLkBV00K5sBE- -O swinv2_small_window16_256_epoch_19.pt
-> ```
->
-> A sturdier home for the checkpoint would be a **GitHub Release** — releases accept assets up
-> to 2 GB, so the 196 MB file fits comfortably, gets a stable URL that never expires, and needs
-> no confirmation-token handling.
-
-### Start it
+If the download fails, the error says why. You can fetch the file by hand into `backend/`:
 
 ```bash
-gunicorn app:app          # or: flask --app app run
+pip install gdown
+gdown 1h-DvV6gZIrxFMMnMM_UNLkBV00K5sBE- -O swinv2_small_window16_256_epoch_19.pt
 ```
 
-Then open <http://localhost:8000>. The Flask app serves the client from `../frontend`, so the
-whole thing runs from one process.
+### Configuration
 
-To point the client at a **remote** API instead, edit `PREDICT_URL` at the top of
-`frontend/static/app.js`. CORS is enabled server-side, so the client can be hosted anywhere.
+All optional, set as environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `BACKEND_URL` | empty (the same server) | Base URL the web client sends images to, e.g. `https://api.example.com` |
+| `MODEL_PATH` | `backend/swinv2_small_window16_256_epoch_19.pt` | Checkpoint location |
+| `MODEL_URL` | the project's Google Drive file | Where to download it from |
+| `MODEL_SHA256` | hash of the shipped checkpoint | Change it when you use another checkpoint |
+
+To host `frontend/` without Flask, set `BACKEND_URL` in `frontend/config.js` instead. CORS is enabled
+server-side.
+
+> [!NOTE]
+> **Why `numpy<2`?** The pinned torch 2.0.1 is built against NumPy 1; with NumPy 2, `/predict` fails
+> with `Numpy is not available`. Supporting NumPy 2 in the backend would mean upgrading torch, so the
+> pin is the smaller change. `space/` uses a newer torch and does run with NumPy 2.
 
 ---
 
@@ -294,14 +345,11 @@ the **CPU-only** torch wheels via PyTorch's extra index, which keeps the image s
 free hosting tiers and avoids shipping CUDA where there's no GPU.
 
 > [!IMPORTANT]
-> The previously deployed instance on Railway is **no longer running** — that host now returns
-> `404 Application not found`. `PREDICT_URL` in `frontend/static/app.js` still points at it, so
-> the hosted client cannot reach a backend until it is redeployed and that URL is updated.
-> Running locally, as described above, works.
+> The Railway instance is **no longer running** (`404 Application not found`). Nothing in the code
+> points to it any more.
 
-One thing to watch when redeploying: the checkpoint downloads at import time, so the first boot
-is slow and the platform's health check may time out before the model finishes loading. Baking
-the checkpoint into the image, or fetching it from object storage, avoids that.
+The checkpoint downloads at import time, so the first boot is slow and a platform health check may
+time out. Baking the checkpoint into the image avoids that.
 
 ### Hugging Face Space (`space/`)
 
@@ -310,12 +358,16 @@ Most free hosting tiers cap out at 512 MB of RAM, which is not enough for PyTorc
 [Hugging Face Spaces on ZeroGPU](https://huggingface.co/docs/hub/en/spaces-zerogpu), where free
 personal accounts can host up to two Spaces at no cost.
 
-The preprocessing is identical to `backend/app.py` — same border crop, same 256×256 resize, same
-CLAHE parameters, same ImageNet normalisation — so predictions match.
+Preprocessing is the same code as the backend, so predictions match.
+
+**Not deployed yet.** No public Space or model repo was found under `iignlu` on Hugging Face, and
+`space/app.py` needs the model repo to start. The app's
+prediction code was checked on CPU; it has not been tested on ZeroGPU.
 
 ```
 space/
 ├── app.py             # Gradio UI + @spaces.GPU inference
+├── preprocessing.py   # Identical copy of backend/preprocessing.py
 ├── requirements.txt   # torch >= 2.8.0, as ZeroGPU requires
 └── README.md          # Space config (YAML frontmatter)
 ```
@@ -338,3 +390,10 @@ Note that ZeroGPU requires **torch ≥ 2.8.0** and the Gradio SDK — the `torch
 **Machine learning** — PyTorch · timm · Swin Transformer V2 Small · OpenCV · NumPy · Pillow
 **Frontend** — HTML · CSS · JavaScript, no framework and no build step
 **Tools** — Git · GitHub · VS Code · Jupyter
+
+---
+
+## License
+
+Code: [MIT](LICENSE). The APTOS 2019 images are not included and remain subject to the
+[competition rules](https://www.kaggle.com/c/aptos2019-blindness-detection/rules).

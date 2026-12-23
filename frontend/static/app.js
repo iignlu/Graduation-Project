@@ -1,5 +1,9 @@
-// ✅ UPDATED BACKEND URL (Railway)
-const PREDICT_URL = "https://graduation-backend-production-ba9e.up.railway.app/predict";
+// Set by config.js: Flask generates it from the BACKEND_URL environment variable.
+// Empty means the server that served this page; a page opened from disk has none,
+// so it falls back to the local default.
+const BACKEND_URL = window.APP_CONFIG?.BACKEND_URL
+    || (location.protocol === "file:" ? "http://localhost:8000" : "");
+const PREDICT_URL = `${BACKEND_URL.replace(/\/+$/, "")}/predict`;
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB
 const CLASS_MAP = {

@@ -20,3 +20,8 @@ uploads/
 Thumbs.db
 .vscode/
 .idea/
+
+# Training data and run outputs
+data/
+runs/
+*.part

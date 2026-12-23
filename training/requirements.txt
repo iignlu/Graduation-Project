@@ -1,0 +1,10 @@
+torch>=2.8
+torchvision
+timm>=1.0
+opencv-python-headless
+pandas
+scikit-learn
+matplotlib
+pillow>=10.1
+tqdm
+kaggle
