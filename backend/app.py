@@ -1,4 +1,7 @@
-from flask import Flask, render_template, request, jsonify
+import json
+import os
+
+from flask import Flask, Response, render_template, request, jsonify
 from flask_cors import CORS
 import torch
 import timm
@@ -6,8 +9,9 @@ import cv2
 import numpy as np
 from torchvision import transforms as T
 from PIL import Image
-import os
-import requests
+
+from model_download import DEFAULT_SHA256, DEFAULT_URL, ensure_checkpoint
+from preprocessing import preprocess
 
 # -------------------------------------------------
 # Flask setup
@@ -30,19 +34,15 @@ CORS(app)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # -------------------------------------------------
-# Auto-download the model on first run
+# Configuration (environment variables)
 # -------------------------------------------------
-MODEL_PATH = "swinv2_small_window16_256_epoch_19.pt"
-MODEL_URL = "https://drive.google.com/uc?export=download&id=1h-DvV6gZIrxFMMnMM_UNLkBV00K5sBE-"
+MODEL_PATH = os.getenv("MODEL_PATH") or os.path.join(BASE_DIR, "swinv2_small_window16_256_epoch_19.pt")
+MODEL_URL = os.getenv("MODEL_URL") or DEFAULT_URL
+MODEL_SHA256 = os.getenv("MODEL_SHA256") or DEFAULT_SHA256
+# Base URL the web client sends images to. Empty means "this server".
+BACKEND_URL = os.getenv("BACKEND_URL", "").rstrip("/")
 
-def download_model():
-    if not os.path.exists(MODEL_PATH):
-        print("Downloading model... This may take a minute.")
-        r = requests.get(MODEL_URL)
-        open(MODEL_PATH, "wb").write(r.content)
-        print("Model downloaded successfully!")
-
-download_model()
+ensure_checkpoint(MODEL_PATH, MODEL_URL, MODEL_SHA256)
 
 # -------------------------------------------------
 # Load model from checkpoint
@@ -58,25 +58,8 @@ def load_model_from_checkpoint(checkpoint_path, model_class, device):
 model_class = 5
 model = load_model_from_checkpoint(MODEL_PATH, model_class, device)
 
-# -------------------------------------------------
-# Preprocessing helpers
-# -------------------------------------------------
-def crop_image_from_gray(img, tol=7):
-    if img.ndim == 2:
-        mask = img > tol
-        return img[np.ix_(mask.any(1), mask.any(0))]
-    elif img.ndim == 3:
-        gray_img = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-        mask = gray_img > tol
-        check_shape = img[:, :, 0][np.ix_(mask.any(1), mask.any(0))].shape[0]
-        if check_shape == 0:
-            return img
-        img1 = img[:, :, 0][np.ix_(mask.any(1), mask.any(0))]
-        img2 = img[:, :, 1][np.ix_(mask.any(1), mask.any(0))]
-        img3 = img[:, :, 2][np.ix_(mask.any(1), mask.any(0))]
-        return np.stack([img1, img2, img3], axis=-1)
-
-train_transforms = T.Compose([
+# Pixel preprocessing lives in preprocessing.py, shared with training.
+to_model_input = T.Compose([
     T.ToTensor(),
     T.Normalize([0.485, 0.456, 0.406],
                 [0.229, 0.224, 0.225])
@@ -97,6 +80,11 @@ level_to_category = {
 def index():
     return render_template('index.html')
 
+@app.route('/config.js')
+def client_config():
+    config = json.dumps({"BACKEND_URL": BACKEND_URL})
+    return Response(f"window.APP_CONFIG = {config};\n", mimetype="application/javascript")
+
 @app.route('/predict', methods=['POST'])
 def predict():
     if 'image' not in request.files:
@@ -107,22 +95,8 @@ def predict():
     img = cv2.imdecode(image_bytes, cv2.IMREAD_COLOR)
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
-    img_cropped = crop_image_from_gray(img)
-    if img_cropped.shape[0] == 0 or img_cropped.shape[1] == 0:
-        img_resized = cv2.resize(img, (256, 256))
-    else:
-        img_resized = cv2.resize(img_cropped, (256, 256))
-
-    # CLAHE
-    lab = cv2.cvtColor(img_resized, cv2.COLOR_RGB2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-    cl = clahe.apply(l)
-    limg = cv2.merge((cl, a, b))
-    final_img = cv2.cvtColor(limg, cv2.COLOR_LAB2RGB)
-
-    pil_image = Image.fromarray(final_img)
-    img_tensor = train_transforms(pil_image).unsqueeze(0).to(device)
+    pil_image = Image.fromarray(preprocess(img))
+    img_tensor = to_model_input(pil_image).unsqueeze(0).to(device)
 
     with torch.no_grad():
         output = model(img_tensor)

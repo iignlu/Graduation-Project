@@ -12,7 +12,6 @@ ZeroGPU rules this file follows:
 
 import os
 
-import cv2
 import gradio as gr
 import numpy as np
 import spaces
@@ -21,6 +20,8 @@ import torch
 from huggingface_hub import hf_hub_download
 from PIL import Image
 from torchvision import transforms as T
+
+from preprocessing import preprocess
 
 # --------------------------------------------------------------------------
 # Model
@@ -61,38 +62,6 @@ NOTES = {
     3: "Extensive haemorrhages or vascular blockage; progression looks imminent.",
     4: "Neovascularisation — new fragile vessels. Highest risk of vision loss.",
 }
-
-
-# --------------------------------------------------------------------------
-# Preprocessing — identical to the Flask backend
-# --------------------------------------------------------------------------
-def crop_image_from_gray(img, tol=7):
-    """Crop the black surround so the retina fills the frame."""
-    if img.ndim == 2:
-        mask = img > tol
-        return img[np.ix_(mask.any(1), mask.any(0))]
-
-    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-    mask = gray > tol
-    if img[:, :, 0][np.ix_(mask.any(1), mask.any(0))].shape[0] == 0:
-        return img
-    return np.stack(
-        [img[:, :, i][np.ix_(mask.any(1), mask.any(0))] for i in range(3)],
-        axis=-1,
-    )
-
-
-def preprocess(rgb):
-    cropped = crop_image_from_gray(rgb)
-    if cropped.shape[0] == 0 or cropped.shape[1] == 0:
-        cropped = rgb
-    resized = cv2.resize(cropped, (256, 256))
-
-    # CLAHE on lightness only, so local contrast lifts without shifting colour
-    lab = cv2.cvtColor(resized, cv2.COLOR_RGB2LAB)
-    l, a, b = cv2.split(lab)
-    l = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(l)
-    return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2RGB)
 
 
 # --------------------------------------------------------------------------
