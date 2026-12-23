@@ -1,5 +1,13 @@
 # Diabetic Retinopathy Detection
 
+> [!CAUTION]
+> ## ⚠️ Not a medical device
+> **This is a student research project. Do not use it to diagnose, screen, or make any health
+> decision.** It has not been clinically validated, approved, or reviewed by any regulatory body,
+> and its published accuracy was measured on images the model had already trained on
+> ([details](#results)). Screening for diabetic retinopathy must be done by a qualified
+> ophthalmologist.
+
 A web application that grades the severity of **diabetic retinopathy** from a retinal fundus
 photograph, using a fine-tuned Swin Transformer V2 vision model.
 
@@ -9,11 +17,28 @@ score and an explanation of what that stage means.
 **CS 473 Graduation Project — Computer and Information Technology, Jubail Industrial College.
 December 2025.**
 
-> [!WARNING]
-> **This is a student research project, not a medical device.** It has not been clinically
-> validated, approved, or reviewed by any regulatory body, and its accuracy figures come from a
-> held-out split of a public dataset — not from clinical trials. Nothing it outputs is a
-> diagnosis. Screening for diabetic retinopathy must be done by a qualified ophthalmologist.
+## Demo status
+
+**There is no live demo at the moment — [run it locally](#running-it-locally).**
+Last checked 23 December 2026:
+
+| Deployment | Status |
+|---|---|
+| Railway backend (`graduation-backend-production-ba9e.up.railway.app`) | ❌ Offline — `404 Application not found` |
+| Hugging Face Space (Gradio / ZeroGPU) | ❌ No public Space found — code is ready in [`space/`](space/), see [Deployment](#hugging-face-space-space) |
+| Model checkpoint (Google Drive) | ✅ Downloads (196 MB) |
+| Local run | ✅ Works with the steps below |
+
+## Screenshots
+
+| Light | Dark |
+|:---:|:---:|
+| ![Web client in light theme showing the disclaimer, an uploaded synthetic image and a prediction](docs/screenshots/web-client-light.webp) | ![The same screen in dark theme](docs/screenshots/web-client-dark.webp) |
+
+<sub>**No patient data.** The eye image is a synthetic drawing generated in code, so the prediction
+shown has no clinical meaning. Note that the model still reports 99.9% confidence on a drawing: it
+does not check that its input is a real fundus photograph, and high confidence is not evidence of a
+correct result.</sub>
 
 ---
 
@@ -32,6 +57,8 @@ A four-person project, contributions split evenly (25% each).
 
 ## Contents
 
+- [Demo status](#demo-status)
+- [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Dataset and training](#dataset-and-training)
 - [Results](#results)
@@ -75,6 +102,14 @@ sees the image:
 
 The tensor is then normalised with the standard ImageNet mean and standard deviation.
 
+> [!WARNING]
+> **Known mismatch: the app does not preprocess images the way the model was trained.** The
+> [notebook](notebook/diabetic_retinopathy_using_swin.ipynb) applies CLAHE with `clipLimit=2.0` to
+> **each RGB channel**; `backend/app.py` and `space/app.py` apply it with `clipLimit=3.0` to the
+> **LAB lightness channel only**. The model therefore sees a different image distribution in the app
+> than in training. The effect on accuracy has not been measured, and the figures under
+> [Results](#results) do not describe the app's pipeline.
+
 ### Model
 
 A **Swin Transformer V2 Small** (`swinv2_small_window16_256`) loaded through
@@ -93,7 +128,7 @@ probability becomes the reported confidence.
 
 Trained on the public
 [APTOS 2019 Blindness Detection](https://www.kaggle.com/c/aptos2019-blindness-detection)
-dataset — 3,662 labelled fundus photographs — via transfer learning from pretrained SwinV2
+dataset — 3,662 labelled fundus photographs (count printed in the notebook's EDA section) — via transfer learning from pretrained SwinV2
 weights. The full training run lives in
 [`notebook/diabetic_retinopathy_using_swin.ipynb`](notebook/diabetic_retinopathy_using_swin.ipynb),
 including the exploratory analysis, preprocessing, training loop and evaluation plots.
@@ -105,7 +140,8 @@ including the exploratory analysis, preprocessing, training loop and evaluation 
 | Loss | `CrossEntropyLoss` with balanced class weights |
 | Epochs | 25 |
 | Batch size | 32 |
-| Input | 256×256, border-cropped + CLAHE |
+| Learning rate | 1e-4 |
+| Input | 256×256, border-cropped + CLAHE (`clipLimit=2.0`, each RGB channel) |
 | Hardware | Google Colab GPU |
 
 **Class imbalance** was the dominant problem: APTOS 2019 is heavily skewed toward Stage 0
@@ -117,30 +153,54 @@ into the loss, so under-represented severity stages carry proportionally more we
 
 ## Results
 
+> [!WARNING]
+> **These figures are not held-out accuracy.** The notebook creates an 80/20 split, but then builds
+> the training loader from the whole dataset:
+>
+> ```python
+> train_dataset, val_dataset = torch.utils.data.random_split(full_dataset, [train_size, test_size])
+> train_loader = DataLoader(full_dataset, ...)   # should be train_dataset
+> ```
+>
+> The logs confirm it: each epoch trains on 114 batches × 32 = 3,648 of the 3,662 images, where an
+> 80% split would give 91 batches. All but at most 14 of the validation images were also trained on,
+> so the numbers below largely measure recall of seen images. **Performance on unseen images is
+> unknown** until the model is retrained on `train_dataset` and re-evaluated.
+
+Every figure comes from the saved outputs of
+[`notebook/diabetic_retinopathy_using_swin.ipynb`](notebook/diabetic_retinopathy_using_swin.ipynb).
 The shipped checkpoint is **epoch 19**:
 
-| Metric | Value |
-|---|---|
-| Training accuracy | 98.27% |
-| **Validation accuracy** | **98.44%** |
-| Validation loss | 0.0569 |
+| Metric | Value | Source in the notebook |
+|---|---|---|
+| Training accuracy | 98.27% | Training log, "Epoch 19 Summary" |
+| Validation accuracy *(contaminated)* | 98.44% (693 / 704) | Training log, "Epoch 19 Summary"; confusion matrix |
+| Validation loss *(contaminated)* | 0.0569 | Training log, "Epoch 19 Summary" |
 
-Validation accuracy across the full 25-epoch run, for context:
+Per-class results for the same checkpoint, from the notebook's "Classification Report" output
+(contaminated in the same way):
+
+| Stage | Precision | Recall | F1 | Images |
+|---|:---:|:---:|:---:|:---:|
+| 0 — No DR | 1.00 | 1.00 | 1.00 | 321 |
+| 1 — Mild | 0.96 | 0.99 | 0.98 | 83 |
+| 2 — Moderate | 1.00 | 0.96 | 0.98 | 191 |
+| 3 — Severe | 0.92 | 0.96 | 0.94 | 49 |
+| 4 — Proliferative DR | 0.94 | 0.98 | 0.96 | 60 |
+| **Macro average** | 0.96 | 0.98 | 0.97 | 704 |
+
+Validation accuracy across the 25-epoch run, from the per-epoch summaries in the training log:
 
 | Epoch | 5 | 10 | 15 | **19** | 20 | 23 | 25 |
 |---|---|---|---|---|---|---|---|
 | Val. accuracy | 91.62% | 95.45% | 98.72% | **98.44%** | 98.72% | 98.86% | 97.44% |
 
-The run peaked at **98.86%** (epoch 23). Validation accuracy is noisy between epochs — it swings
-by several points either way well into training — so the single-epoch figure should be read as
-approximate rather than exact.
+The highest value was 98.86% (epoch 23). It swings by several points between epochs well into
+training.
 
-> [!NOTE]
-> Treat these as evidence the approach works, not as clinical performance. Accuracy on a
-> curated, well-lit public dataset does not transfer directly to real screening conditions, and
-> plain accuracy is a weak metric on an imbalanced 5-class problem — per-class recall or
-> quadratic-weighted kappa (the metric the APTOS competition itself used) would say considerably
-> more about whether the model catches the severe cases that actually matter.
+A corrected evaluation should also report quadratic-weighted kappa, the metric the APTOS
+competition used, since plain accuracy is weak on an imbalanced 5-class problem. Even then,
+accuracy on a curated public dataset would not transfer directly to real screening conditions.
 
 ---
 
@@ -196,6 +256,8 @@ broader than what was implemented, so to be clear about where the line falls:
 │   └── static/
 │       ├── app.js         # Upload, drag-and-drop, API call, result rendering
 │       └── styles.css     # Light/dark theme
+├── space/                 # Gradio port for Hugging Face ZeroGPU
+├── docs/screenshots/      # README images (synthetic input, no patient data)
 └── notebook/
     └── diabetic_retinopathy_using_swin.ipynb   # Training, evaluation, plots
 ```
@@ -205,50 +267,56 @@ cap, an image preview, a severity slider that highlights the predicted class, pe
 explanations, a session history of previous predictions, and a light/dark theme toggle.
 
 The trained checkpoint (`swinv2_small_window16_256_epoch_19.pt`, ~196 MB) is **not committed** —
-it exceeds GitHub's 100 MB per-file limit. It is fetched at runtime instead; see below.
+it exceeds GitHub's 100 MB per-file limit. Download it separately; see below.
 
 ---
 
 ## Running it locally
 
-**Requires:** Python 3.10
+**Requires:** Python 3.10. These steps were tested from a clean clone on Linux (CPU only) on
+23 December 2026. gunicorn does not run on Windows; use the `flask` command in step 4 there.
+
+**1. Install.** `numpy<2` is required: the pinned torch 2.0.1 cannot use NumPy 2, and `/predict`
+fails with `Numpy is not available` without it.
 
 ```bash
 git clone https://github.com/iignlu/Graduation-Project.git
 cd Graduation-Project/backend
-python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+python3.10 -m venv .venv && source .venv/bin/activate    # Windows: py -3.10 -m venv .venv, then .venv\Scripts\activate
+pip install -r requirements.txt "numpy<2" gdown
 ```
 
-### Get the model checkpoint
-
-`app.py` fetches `swinv2_small_window16_256_epoch_19.pt` from Google Drive on first start.
-
-> [!NOTE]
-> Google Drive serves an HTML confirmation page instead of the file for anything over ~100 MB,
-> so a plain `requests.get` can silently save that page as the `.pt` and make `torch.load` fail.
-> If that happens, download the checkpoint manually into `backend/`, or fetch it with a tool
-> that handles the confirmation token:
-> ```bash
-> pip install gdown
-> gdown 1h-DvV6gZIrxFMMnMM_UNLkBV00K5sBE- -O swinv2_small_window16_256_epoch_19.pt
-> ```
->
-> A sturdier home for the checkpoint would be a **GitHub Release** — releases accept assets up
-> to 2 GB, so the 196 MB file fits comfortably, gets a stable URL that never expires, and needs
-> no confirmation-token handling.
-
-### Start it
+**2. Download the checkpoint before the first start**, into `backend/`:
 
 ```bash
-gunicorn app:app          # or: flask --app app run
+gdown 1h-DvV6gZIrxFMMnMM_UNLkBV00K5sBE- -O swinv2_small_window16_256_epoch_19.pt
+```
+
+> [!NOTE]
+> Don't rely on the automatic download in `app.py`. Google Drive answers it with an HTML
+> virus-scan page, which gets saved as the `.pt`, and startup fails with
+> `UnpicklingError: invalid load key, '<'`. If you see that, delete the `.pt` and run the command
+> above. The real file is 196 MB.
+
+**3. Point the client at your local server.** It still targets the offline Railway host. In
+`frontend/static/app.js`, change `PREDICT_URL` to:
+
+```js
+const PREDICT_URL = "/predict";
+```
+
+**4. Start it** from `backend/`:
+
+```bash
+gunicorn app:app                      # Linux / macOS
+flask --app app run --port 8000       # any platform
 ```
 
 Then open <http://localhost:8000>. The Flask app serves the client from `../frontend`, so the
 whole thing runs from one process.
 
-To point the client at a **remote** API instead, edit `PREDICT_URL` at the top of
-`frontend/static/app.js`. CORS is enabled server-side, so the client can be hosted anywhere.
+To use a **remote** API instead, set `PREDICT_URL` to its full `/predict` address. CORS is enabled
+server-side, so the client can be hosted anywhere.
 
 ---
 
@@ -294,14 +362,12 @@ the **CPU-only** torch wheels via PyTorch's extra index, which keeps the image s
 free hosting tiers and avoids shipping CUDA where there's no GPU.
 
 > [!IMPORTANT]
-> The previously deployed instance on Railway is **no longer running** — that host now returns
-> `404 Application not found`. `PREDICT_URL` in `frontend/static/app.js` still points at it, so
-> the hosted client cannot reach a backend until it is redeployed and that URL is updated.
-> Running locally, as described above, works.
+> The Railway instance is **no longer running** (`404 Application not found`), and `PREDICT_URL` in
+> `frontend/static/app.js` still points at it. Update that URL when you redeploy.
 
-One thing to watch when redeploying: the checkpoint downloads at import time, so the first boot
-is slow and the platform's health check may time out before the model finishes loading. Baking
-the checkpoint into the image, or fetching it from object storage, avoids that.
+When redeploying, supply the checkpoint yourself, for example baked into the image or attached to a
+GitHub Release: the automatic Google Drive download at import time does not work (see
+[Running it locally](#running-it-locally)). Pin `numpy<2` as well.
 
 ### Hugging Face Space (`space/`)
 
@@ -311,7 +377,11 @@ Most free hosting tiers cap out at 512 MB of RAM, which is not enough for PyTorc
 personal accounts can host up to two Spaces at no cost.
 
 The preprocessing is identical to `backend/app.py` — same border crop, same 256×256 resize, same
-CLAHE parameters, same ImageNet normalisation — so predictions match.
+CLAHE parameters, same ImageNet normalisation. It therefore shares the
+[training mismatch](#preprocessing) described above.
+
+**Not deployed yet.** No public Space or model repo was found under `iignlu` on Hugging Face, and
+`space/app.py` needs the model repo to start. The port has not been tested on ZeroGPU.
 
 ```
 space/
